@@ -1,0 +1,122 @@
+"use client";
+
+import { useState } from "react";
+import type { Abi, Address, Hash, Hex } from "viem";
+import { useAccount, useWalletClient } from "wagmi";
+import { getWalletClient } from "wagmi/actions";
+import { getExplorerTxUrl, pharosPacific } from "@/config/chains";
+import { wagmiConfig } from "@/lib/wagmi";
+import { useTransactionHistoryStore } from "@/store/transaction-history.store";
+import {
+  deployContractWithWallet,
+  sendErc20Transfer,
+  sendNativeTransaction
+} from "@/services/wallet/write-actions.service";
+
+export function useWriteTransaction() {
+  const { address } = useAccount();
+  const { data: walletClient } = useWalletClient();
+  const addItem = useTransactionHistoryStore((state) => state.addItem);
+  const [isWriting, setIsWriting] = useState(false);
+  const [error, setError] = useState<string>();
+
+  function record(hash: Hash, actionType: string, to?: Address, value?: string) {
+    if (!address) return;
+    addItem({
+      id: `${Date.now()}-${hash}`,
+      hash,
+      actionType,
+      from: address,
+      to,
+      value,
+      status: "pending",
+      createdAt: Date.now(),
+      explorerUrl: getExplorerTxUrl(hash)
+    });
+  }
+
+  async function requireWallet() {
+    if (!address) {
+      throw new Error("Wallet is not connected.");
+    }
+
+    const client =
+      walletClient ??
+      (await getWalletClient(wagmiConfig, {
+        account: address,
+        chainId: pharosPacific.id
+      }));
+
+    if (!client) {
+      throw new Error("Wallet provider is not ready. Reconnect your wallet and try again.");
+    }
+
+    return { address, walletClient: client };
+  }
+
+  async function sendNative(to: Address, value: bigint, displayValue: string) {
+    setIsWriting(true);
+    setError(undefined);
+    try {
+      const wallet = await requireWallet();
+      const hash = await sendNativeTransaction({
+        walletClient: wallet.walletClient,
+        account: wallet.address,
+        to,
+        value
+      });
+      record(hash, "Send native PROS", to, displayValue);
+      return hash;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Transaction failed.");
+      throw err;
+    } finally {
+      setIsWriting(false);
+    }
+  }
+
+  async function sendErc20(tokenAddress: Address, to: Address, value: bigint, displayValue: string) {
+    setIsWriting(true);
+    setError(undefined);
+    try {
+      const wallet = await requireWallet();
+      const hash = await sendErc20Transfer({
+        walletClient: wallet.walletClient,
+        account: wallet.address,
+        tokenAddress,
+        to,
+        value
+      });
+      record(hash, "Send ERC20", to, displayValue);
+      return hash;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Transaction failed.");
+      throw err;
+    } finally {
+      setIsWriting(false);
+    }
+  }
+
+  async function deployContract(abi: Abi, bytecode: Hex) {
+    setIsWriting(true);
+    setError(undefined);
+    try {
+      const wallet = await requireWallet();
+      const hash = await deployContractWithWallet({
+        walletClient: wallet.walletClient,
+        account: wallet.address,
+        abi,
+        bytecode
+      });
+      record(hash, "Deploy ERC20 token");
+      return hash;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Deployment failed.");
+      throw err;
+    } finally {
+      setIsWriting(false);
+    }
+  }
+
+  return { sendNative, sendErc20, deployContract, isWriting, error };
+}
